@@ -181,10 +181,10 @@ async def _watch(args: argparse.Namespace) -> None:
                 last_connection_notice = 0.0
                 if not client.is_connected():
                     await set_strip_power(False, "TV desconectada; fuerzo el apagado de la tira")
-                elif last_power is False:
+                elif not client.tv_state.is_on:
                     # In standby the TV keeps the connection open and sends no
                     # more events, so the off repeats have to be driven from here.
-                    await set_strip_power(False, "La TV sigue en espera")
+                    await set_strip_power(False, "La TV no está encendida")
             await asyncio.sleep(args.interval)
     finally:
         await client.disconnect()
