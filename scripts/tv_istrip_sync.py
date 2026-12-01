@@ -107,29 +107,40 @@ async def _watch(args: argparse.Namespace) -> None:
 
     client = WebOsClient(args.tv_ip, _load_client_key(args.tv_ip))
     last_power: bool | None = None
-    last_command_at: float | None = None
+    last_attempt_at = 0.0
+    last_attempt_ok = False
+    off_since = 0.0
 
     async def set_strip_power(is_on: bool, reason: str) -> None:
-        nonlocal last_power, last_command_at
+        nonlocal last_power, last_attempt_at, last_attempt_ok, off_since
         now = time.monotonic()
         if is_on == last_power:
+            # Failed attempts and the off repeats are rate limited so the
+            # Bluetooth adapter is not scanning for the strip all the time.
+            if now - last_attempt_at < args.off_retry:
+                return
+            if is_on and last_attempt_ok:
+                return
             # If the strip turns itself back on while the TV is off, repeat
-            # the off command periodically instead of assuming it stayed off.
-            if is_on or last_command_at is None:
+            # the off command, but only during the window after the TV went off.
+            if not is_on and now - off_since >= args.off_window:
                 return
-            if now - last_command_at < args.off_retry:
-                return
+        else:
+            last_power = is_on
+            if not is_on:
+                off_since = now
 
         action = "on" if is_on else "off"
         _LOGGER.info("%s; envío istrip %s", reason, action)
+        last_attempt_at = now
         try:
             await _run_istrip(command, action, args.strip_mac)
         except (OSError, RuntimeError) as err:
+            last_attempt_ok = False
             _LOGGER.error("No se pudo cambiar la tira: %s", err)
             return
 
-        last_power = is_on
-        last_command_at = time.monotonic()
+        last_attempt_ok = True
 
     async def state_changed(tv_state: object) -> None:
         power_state = getattr(tv_state, "power_state", {})
@@ -202,10 +213,19 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--off-retry",
         type=_positive_seconds,
-        default=30.0,
+        default=60.0,
         help=(
-            "segundos entre reenvíos de istrip off mientras la TV siga apagada "
-            "(predeterminado: 30)"
+            "segundos entre reenvíos de istrip off, y entre reintentos si "
+            "falla el envío (predeterminado: 60)"
+        ),
+    )
+    parser.add_argument(
+        "--off-window",
+        type=_positive_seconds,
+        default=900.0,
+        help=(
+            "segundos tras apagarse la TV durante los que se sigue reenviando "
+            "istrip off (predeterminado: 900)"
         ),
     )
     return parser
